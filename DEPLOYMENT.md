@@ -213,6 +213,46 @@ frontend onto `nginx_proxy_default`.
 
 ---
 
+## Postgres TLS + Grafana read access
+
+Both `db` containers run with `ssl=on` and a custom `pg_hba.conf`. Prod also publishes
+`15432:5432` so Grafana on iarc-mgmt (46.224.40.226) can read it as the read-only login
+`grafana_holyland`. Docker-published ports bypass ufw: the Hetzner Cloud Firewall
+`firewall-1` must allow 15432 **from 46.224.40.226/32 only**. Full decision: ADR 0002 in
+`iarc-il/iarc-mgmt-grafana`.
+
+The containers mount two host paths, so they must exist **before** the stacks redeploy
+(otherwise Docker creates empty directories and Postgres fails to start):
+
+```bash
+# TLS cert (self-signed, 10 years). uid 70 = postgres in the alpine image.
+mkdir -p /opt/holyland/pg-tls && cd /opt/holyland/pg-tls
+openssl req -new -x509 -days 3650 -nodes -subj "/CN=holylandaward-db" \
+  -keyout server.key -out server.crt
+chown 70:70 server.key server.crt && chmod 600 server.key
+
+# Client-auth rules: copy deploy/postgres/pg_hba.conf from this repo.
+install -m 644 pg_hba.conf /opt/holyland/pg_hba.conf
+```
+
+Changing `pg_hba.conf` later: edit it in the repo, copy it to the server, then
+`docker exec holyland_db_prod pg_ctl reload` (no restart needed).
+
+Read-only login (run once in prod, as the app user):
+
+```sql
+CREATE ROLE grafana_holyland LOGIN PASSWORD '<own secret>';
+ALTER ROLE grafana_holyland SET default_transaction_read_only = on;
+ALTER ROLE grafana_holyland SET statement_timeout = '10s';
+GRANT CONNECT ON DATABASE holyland_award TO grafana_holyland;
+GRANT pg_read_all_data TO grafana_holyland;
+```
+
+After a prod `db` restart, restart `holyland_backend_prod` too: the SQLAlchemy engine has
+no `pool_pre_ping`, so it can keep dead connections and return 500s until restarted.
+
+---
+
 ## Verification
 
 1. **Dev up:** push to `dev` → CI builds `:dev` → Portainer re-pulls within ~5 min →
@@ -240,3 +280,6 @@ frontend onto `nginx_proxy_default`.
 - **Prod:** the live DB volume is reused, not migrated, so reverting is repointing the
   NPM `holylandaward.iarc.org` host back to the previous container and restarting the
   old stack. Keep the old stack defined (stopped) until the new prod stack is proven.
+- **Postgres TLS / Grafana access:** revert the compose commit (Portainer redeploys the
+  old `db` definition, data volume untouched), remove the `firewall-1` 15432 rule, and
+  `DROP ROLE grafana_holyland`.
