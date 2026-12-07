@@ -15,6 +15,16 @@ services:
   # PostgreSQL Database
   db:
     image: postgres:16-alpine
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/etc/postgresql/tls/server.key
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
     container_name: holyland_db_dev
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-holyland_user}
@@ -22,6 +32,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-holyland_award}
     volumes:
       - postgres_data_dev:/var/lib/postgresql/data
+      # TLS cert + client-auth rules live on the host (absolute paths: Portainer GitOps
+      # resolves relative paths against its own repo clone). See DEPLOYMENT.md.
+      - /opt/holyland/pg-tls:/etc/postgresql/tls:ro
+      - /opt/holyland/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-holyland_user} -d ${POSTGRES_DB:-holyland_award}"]
       interval: 10s
